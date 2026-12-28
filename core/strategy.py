@@ -253,7 +253,12 @@ class AutonomousStrategyEngine:
         # CLI Modüllerini çalıştır
         modules_to_run = []
         if seed_type in ("person", "unknown"):
-            modules_to_run = ["social", "phone", "email", "github", "academic"]
+            modules_to_run = ["social", "github", "academic"]
+            if "@" in seed_value:
+                modules_to_run.append("email")
+            digits = "".join(c for c in seed_value if c.isdigit())
+            if len(digits) >= 8 and seed_value.lstrip("+").replace("-", "").replace(" ", "").isdigit():
+                modules_to_run.append("phone")
         elif seed_type == "domain":
             modules_to_run = ["dns", "cert", "tech", "metadata", "footprint", "whois", "subdomain"]
 

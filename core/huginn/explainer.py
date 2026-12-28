@@ -38,7 +38,7 @@ class HuginnExplainer:
         conf = float(rel.get("confidence", 0.8))
         return src_val, dst_val, rel_type, mod, conf
 
-    def build_trace_for_target(self, target: str) -> ReasoningTraceModel:
+    def build_trace_for_target(self, target: str, target_type: Optional[str] = None) -> ReasoningTraceModel:
         """Hedef için mevcut graf, kanıt ve Bayesian hipotez durumundan ReasoningTraceModel inşa eder."""
         trace = ReasoningTraceModel(target=target, objective=f"Intelligence assessment of '{target}'")
 
@@ -172,7 +172,27 @@ class HuginnExplainer:
             conf = round(max(float(h.get("posterior", h.get("confidence", 0.5))) for h in target_hypotheses), 2)
         else:
             conf = 0.85 if len(target_relations) >= 2 else 0.55
-        action = f"Run 'nexus infer {target}' to deepen probabilistic models" if conf < 0.8 else f"Corroborate external DNS/WHOIS records"
+
+        inferred_type = (target_type or "").lower()
+        if not inferred_type:
+            if "@" in target:
+                inferred_type = "email"
+            elif "." in target and " " not in target:
+                inferred_type = "domain"
+            else:
+                inferred_type = "person"
+
+        if inferred_type in ("person", "username", "organization"):
+            action = (
+                f"Cross-verify handle/author matches across GitHub, social, and academic records "
+                f"(Similarity != Identity)"
+            )
+        elif inferred_type == "email":
+            action = f"Check breach metadata and linked domain/MX records for '{target}'"
+        elif conf < 0.8:
+            action = f"Run 'nexus infer {target}' to deepen probabilistic models"
+        else:
+            action = f"Corroborate external DNS/WHOIS records for '{target}'"
         trace.add_decision(
             title=f"Corvus Intelligence Conclusion",
             description=f"Target '{target}' is categorized as an active correlation anchor with {len(target_relations)} verified links.",

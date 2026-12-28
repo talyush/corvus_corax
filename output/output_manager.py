@@ -1138,6 +1138,81 @@ class OutputManager:
                     else:
                         lines.append(str(data))
 
+                elif module == "agent":
+                    plan_tools = data.get("plan", []) or []
+                    executed = data.get("executed", []) or []
+                    summary = data.get("summary", {}) or {}
+                    perc = data.get("perception", {}) or {}
+                    hyps = data.get("hypotheses", []) or []
+                    gaps = data.get("gaps", []) or []
+                    mem = data.get("memory_summary", {}) or {}
+                    trace = data.get("reasoning_trace", {}) or {}
+                    ev = data.get("evidence", {}) or {}
+                    pivots = data.get("pivot_path", []) or []
+
+                    lines.append(f"  {C_CYAN}{C_BOLD}AUTONOMOUS INVESTIGATION SUMMARY ({data.get('target_type', 'unknown')}){C_RESET}")
+                    lines.append(f"    Plan      : {', '.join(plan_tools) or '-'}")
+                    lines.append(f"    Executed  : {', '.join(executed) or '-'}  "
+                                 f"({summary.get('success', 0)} ok, {summary.get('errors', 0)} err, {summary.get('denied', 0)} denied)")
+                    if pivots:
+                        p_desc = []
+                        for pv in pivots:
+                            for st in pv.get("steps", []):
+                                p_desc.append(f"{pv.get('from')} -> {st.get('tool')}({st.get('target')})")
+                        if p_desc:
+                            lines.append(f"    Pivots    : {', '.join(p_desc)}")
+                    if perc:
+                        lines.append(f"    Perception: {C_GREEN}{perc.get('written', 0)} written{C_RESET}, "
+                                     f"{C_YELLOW}{perc.get('rejected', 0)} rejected{C_RESET} (Eligibility Gate)")
+                    lines.append(f"    Evidence  : {len(ev.get('entities_found', []))} unique entities, "
+                                 f"{ev.get('corroboration_count', 0)} corroborated")
+
+                    observations = data.get("observations", []) or []
+                    if observations:
+                        lines.append("")
+                        lines.append(f"  {C_BOLD}[*] OBSERVATIONS{C_RESET}")
+                        for o in observations:
+                            st = o.get("status", "?")
+                            col = C_GREEN if st == "success" else (C_RED if st == "error" else C_YELLOW)
+                            lines.append(f"    - [{col}{st.upper()}{C_RESET}] {o.get('tool')}({o.get('target')}): {o.get('summary')}")
+                            for n in (o.get("notes") or [])[:2]:
+                                lines.append(f"        {C_DIM}{n}{C_RESET}")
+
+                    if hyps:
+                        lines.append("")
+                        lines.append(f"  {C_BOLD}[*] BAYESIAN HYPOTHESES{C_RESET}")
+                        for h in hyps:
+                            st = h.get("status", "ACTIVE")
+                            col = C_GREEN if st == "CONFIRMED" else (C_RED if st == "REFUTED" else C_YELLOW)
+                            post = float(h.get("posterior", h.get("confidence", 0.0)))
+                            lines.append(f"    - {h.get('id')} [{col}{st}{C_RESET}] (P={post:.2f}) {h.get('claim') or h.get('statement')}")
+                            if h.get("trail"):
+                                lines.append(f"        {C_DIM}{h.get('trail')}{C_RESET}")
+
+                    if mem and mem.get("recorded"):
+                        changes = mem.get("changes", []) or []
+                        lines.append("")
+                        lines.append(f"  {C_BOLD}[*] MUNINN MEMORY{C_RESET}")
+                        lines.append(f"    Observation #{mem.get('observation_count', 1)} saved | Drift changes: {len(changes)}")
+                        for ch in changes[:5]:
+                            lines.append(f"      - {ch.get('attribute')}: '{ch.get('old_value')}' -> '{ch.get('new_value')}'")
+
+                    if gaps:
+                        lines.append("")
+                        lines.append(f"  {C_BOLD}{C_YELLOW}[*] KNOWLEDGE GAPS & WARNINGS{C_RESET}")
+                        for g in gaps:
+                            lines.append(f"    - {g}")
+
+                    if trace and trace.get("final_decision"):
+                        lines.append("")
+                        lines.append(f"  {C_BOLD}{C_MAGENTA}[*] HUGINN CONCLUSION{C_RESET}")
+                        lines.append(f"    Decision  : {trace.get('final_decision')}")
+                        lines.append(f"    Confidence: {int(float(trace.get('final_confidence', 0)) * 100)}%")
+                        steps = trace.get("steps", []) or []
+                        next_act = steps[-1].get("metadata", {}).get("next_action") if steps else None
+                        if next_act:
+                            lines.append(f"    Next Step : {next_act}")
+
                 elif module == "huginn":
                     report = data.get("report")
                     if report:

@@ -252,6 +252,7 @@ class InvestigationEngine:
         from core.agent.executor import Observation
         queue = list(plan.steps) if plan else []
         seen = state.seen
+        queued = {(s.tool, s.target.strip().lower()) for s in queue}
         pivots_used = 0
 
         while queue:
@@ -322,12 +323,13 @@ class InvestigationEngine:
                 followups = [
                     f for f in self._reflect(obs, plan)
                     if (f.tool, f.target.strip().lower()) not in seen
+                    and (f.tool, f.target.strip().lower()) not in queued
                 ]
                 for f in followups:
                     if state.pivots_used >= state.stop_conditions.max_pivots:
                         break
                     fkey = (f.tool, f.target.strip().lower())
-                    seen.add(fkey)
+                    queued.add(fkey)
                     queue.append(f)
                     state.pivots_used += 1
                     pivots_used += 1
@@ -375,16 +377,24 @@ class InvestigationEngine:
         h2 = self._beliefs.get("HYP-02")
         ev_list = list(tool_result.evidence or [])
 
-        if obs.status == "success" and ev_list:
+        # Hedefin kendisini aynen geri döndüren boş 'echo' kayıtları (ör. no infra correlation)
+        # bağımsız doğrulama kanıtı sayılmaz.
+        tgt_lower = str(step.target).strip().lower()
+        substantive_evs = [
+            ev for ev in ev_list
+            if str(getattr(ev, "observed_value", "")).strip().lower() not in ("", tgt_lower)
+        ]
+
+        if obs.status == "success" and substantive_evs:
             # Naive Bayes bağımsızlık ilkesi: aynı kaynaktan gelen kayıtlar çift sayılmaz;
             # her bağımsız kaynak araç HYP-01 ve HYP-02'yi birer kez günceller.
             if step.tool not in self._evidence_sources:
                 self._evidence_sources.add(step.tool)
                 if h1 is not None:
-                    self._updater.update(h1, ev_list[0])
+                    self._updater.update(h1, substantive_evs[0])
                 if h2 is not None:
-                    self._updater.update(h2, ev_list[0])
-        elif obs.status == "success" and not ev_list and not dry_run:
+                    self._updater.update(h2, substantive_evs[0])
+        elif obs.status == "success" and not substantive_evs and not dry_run:
             # Gerçek koşumda kanıt üretmesi beklenen araç boş döndüyse yumuşak negatif sinyal
             registry = getattr(self.agent, "registry", None)
             if registry is not None and registry.output_kind_for(step.tool) == "evidence":
@@ -405,6 +415,9 @@ class InvestigationEngine:
             h["confidence"] = post
             if belief.update_count == 0:
                 h["status"] = "UNTESTED"
+            elif h.get("id") == "HYP-02" and len(self._evidence_sources) < 2:
+                # Tek kaynakla 'çoklu bağımsız teyit' hipotezi CONFIRMED olamaz
+                h["status"] = "ACTIVE"
             elif post >= 0.75:
                 h["status"] = "CONFIRMED"
             elif post <= 0.20:
@@ -552,6 +565,17 @@ class InvestigationEngine:
             except Exception as e:
                 memory_summary["error"] = str(e)
 
+        # v1.4.2 — Akademik isim çakışması uyarısı (Similarity != Identity)
+        if target_type in ("person", "username") and "academic" in succeeded_tools and len(corroborated) == 0:
+            has_pubs = any(k.startswith("publication:") for k in entity_tools)
+            if has_pubs:
+                gap_msg = (
+                    "academic: OpenAlex yayın eşleşmeleri aynı/benzer isim çakışması olabilir — "
+                    "bağımsız kaynakla doğrulanmadı (Similarity != Identity)"
+                )
+                if gap_msg not in state.gaps:
+                    state.gaps.append(gap_msg)
+
         # v1.4.1 — Huginn reasoning trace
         reasoning_trace: Dict[str, Any] = {}
         if target:
@@ -561,7 +585,9 @@ class InvestigationEngine:
                     context_manager=self.context,
                     muninn_store=active_store,
                 )
-                reasoning_trace = explainer.build_trace_for_target(target).to_dict()
+                reasoning_trace = explainer.build_trace_for_target(
+                    target, target_type=target_type
+                ).to_dict()
             except Exception as e:
                 reasoning_trace = {"error": str(e)}
 

@@ -313,12 +313,13 @@ class EmailIntelModule(BaseModule):
                 evidence=provider_evidence
             )
 
-        self.add_relation(
-            src_type="domain", src_value=domain,
-            relation="email_pattern",
-            dst_type="pattern", dst_value=detected_pattern,
-            evidence=f"Detected from {len(personal_emails)} personal address(es)" if personal_emails else "Default assumption"
-        )
+        if personal_emails:
+            self.add_relation(
+                src_type="domain", src_value=domain,
+                relation="email_pattern",
+                dst_type="pattern", dst_value=detected_pattern,
+                evidence=f"Detected from {len(personal_emails)} personal address(es)"
+            )
 
         for email in role_emails:
             self.add_relation(

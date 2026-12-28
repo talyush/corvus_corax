@@ -291,7 +291,7 @@ class ToolExecutor:
             for n in notes[:5]:
                 obs.notes.append(str(n.get("text", str(n)))[:120])
 
-            obs.summary = f"{tool_name} tamamlandÄ±: {len(obs.new_entities)} yeni varlÄ±k, {len(notes)} not"
+            obs.summary = f"{tool_name} tamamlandı: {len(obs.new_entities)} yeni varlık, {len(notes)} not"
             return obs
 
         except Exception as e:

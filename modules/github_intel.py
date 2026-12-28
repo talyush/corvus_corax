@@ -102,11 +102,14 @@ class GithubIntelModule(BaseModule):
         )
 
         # 1. Kullanıcı profili
+        user_holder = {"data": None}
+
         def run_profile():
-            return self._fetch_user(username)
+            user_holder["data"] = self._fetch_user(username)
+            return user_holder["data"]
 
         self.status_step(f"Fetching GitHub profile for '{username}'", work=run_profile)
-        user = self._fetch_user(username)
+        user = user_holder["data"] if user_holder["data"] is not None else self._fetch_user(username)
 
         if not user or user.get("message") == "Not Found":
             return self.error(f"GitHub user not found: {username}")
