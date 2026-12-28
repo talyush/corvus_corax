@@ -42,10 +42,20 @@ class InvestigationEngine:
         "organization": ["org"],
     }
 
-    def __init__(self, agent=None, context=None, logger=None):
+    def __init__(self, agent=None, context=None, logger=None, muninn_store=None):
         self.agent = agent                # AgentExecutor arayüzü (mutabilis yok — yalnızca icra)
         self.context = context
         self.logger = logger
+        self.muninn_store = muninn_store
+        self._beliefs: Dict[str, Any] = {}
+        self._updater = None
+        self._evidence_sources: set = set()
+        self._perception_stats: Dict[str, int] = {"written": 0, "rejected": 0}
+        try:
+            from core.inference.bayesian import BayesianUpdater
+            self._updater = BayesianUpdater()
+        except Exception:
+            self._updater = None
 
     # ------------------------------------------------------------------
     # ANA GİRİŞ — yeni araştırma başlatır
@@ -65,6 +75,9 @@ class InvestigationEngine:
         intent = intent or "investigate"
         referent = referent or (query or "").strip()
 
+        self._beliefs = {}
+        self._evidence_sources = set()
+        self._perception_stats = {"written": 0, "rejected": 0}
         state = self._create_state(intent, referent)
         self.state = state
 
@@ -142,6 +155,7 @@ class InvestigationEngine:
                 return self.agent.planner.classify(referent)
             except Exception:
                 pass
+        return "person"
 # ------------------------------------------------------------------
     # PLAN — aksiyon adımlarını üretir
     # ------------------------------------------------------------------
@@ -184,15 +198,52 @@ class InvestigationEngine:
     # HİPOTEZLER — sınanabilecek varsayım kümesi
     # ------------------------------------------------------------------
     def _init_hypotheses(self, referent: str, state: InvestigationState) -> List[Dict]:
-        """Hedef için başlangıç hipotezleri (rule-based; tahmin değil, sınama)."""
+        """Hedef için başlangıç hipotezleri (Bayesian HypothesisBelief + type-informed prior)."""
         t = state.resolution.candidates[0].entity if state.resolution.candidates else referent
+        target_type, _, _ = t.partition(":")
+        prior_h1 = 0.40
+        try:
+            from core.inference.bayesian import get_prior, HypothesisBelief
+            if target_type == "domain":
+                prior_h1 = get_prior("domain", "ip")
+            elif target_type == "ip":
+                prior_h1 = get_prior("ip", "asn")
+            elif target_type == "email":
+                prior_h1 = get_prior("email", "domain")
+            elif target_type == "person":
+                prior_h1 = get_prior("person", "domain")
+            else:
+                prior_h1 = 0.35
+            self._beliefs["HYP-01"] = HypothesisBelief(
+                prior=prior_h1,
+                description=f"{referent} hedefi doğrulanabilir dijital izler taşıyor",
+            )
+            self._beliefs["HYP-02"] = HypothesisBelief(
+                prior=0.30,
+                description=f"{referent} birden fazla bağımsız kaynaktan teyit edilebilir",
+            )
+        except Exception:
+            self._beliefs = {}
+
         return [
             {"id": "HYP-01",
+             "target": referent,
              "statement": f"{t} hedefi doğrulanabilir dijital izler taşıyor",
-             "status": "UNTESTED", "confidence": 0.5},
+             "claim": f"{referent} hedefi doğrulanabilir dijital izler taşıyor",
+             "prior": round(prior_h1, 4),
+             "posterior": round(prior_h1, 4),
+             "status": "UNTESTED",
+             "confidence": round(prior_h1, 4),
+             "trail": f"Prior {prior_h1:.2f} (no updates applied)"},
             {"id": "HYP-02",
+             "target": referent,
              "statement": f"{t} birden fazla bağımsız kaynaktan teyit edilebilir",
-             "status": "UNTESTED", "confidence": 0.5},
+             "claim": f"{referent} birden fazla bağımsız kaynaktan teyit edilebilir",
+             "prior": 0.30,
+             "posterior": 0.30,
+             "status": "UNTESTED",
+             "confidence": 0.30,
+             "trail": "Prior 0.30 (no updates applied)"},
         ]
 # ------------------------------------------------------------------
     # DÖNGÜ — next-step üretir, Agent'tan icra ister, sonucu state'e işler
@@ -247,6 +298,21 @@ class InvestigationEngine:
                 else:
                     state.local_used += 1
 
+            # v1.4.1 — Perception Gate istatistikleri & reddedilen kayıtları gaps'e işle
+            perc_info = (obs.data or {}).get("perception") if isinstance(obs.data, dict) else None
+            if isinstance(perc_info, dict):
+                w_cnt = int(perc_info.get("written", 0) or 0)
+                r_cnt = int(perc_info.get("rejected", 0) or 0)
+                self._perception_stats["written"] += w_cnt
+                self._perception_stats["rejected"] += r_cnt
+                if r_cnt > 0:
+                    state.gaps.append(
+                        f"{step.tool}: {r_cnt} kayıt Eligibility Gate tarafından reddedildi"
+                    )
+
+            # v1.4.1 — Bayesian hipotez güncellemesi (canlı ToolResult.evidence)
+            self._update_beliefs(step, tool_result, obs, state)
+
             # Deneyimden öğren (yalnızca gerçek aksiyonda)
             self._learn(step, plan, obs)
 
@@ -300,6 +366,54 @@ class InvestigationEngine:
 # ------------------------------------------------------------------
     # DENEYİM / ÖĞRENME (mevcut learning entegrasyonu — taşınmış hâli)
     # ------------------------------------------------------------------
+    def _update_beliefs(self, step, tool_result: ToolResult, obs, state: InvestigationState) -> None:
+        """ToolResult.evidence üzerinden HYP-01 ve HYP-02'yi BayesianUpdater ile günceller."""
+        if self._updater is None or not self._beliefs:
+            return
+        dry_run = getattr(getattr(self.agent, "executor", None), "dry_run", True)
+        h1 = self._beliefs.get("HYP-01")
+        h2 = self._beliefs.get("HYP-02")
+        ev_list = list(tool_result.evidence or [])
+
+        if obs.status == "success" and ev_list:
+            # Naive Bayes bağımsızlık ilkesi: aynı kaynaktan gelen kayıtlar çift sayılmaz;
+            # her bağımsız kaynak araç HYP-01 ve HYP-02'yi birer kez günceller.
+            if step.tool not in self._evidence_sources:
+                self._evidence_sources.add(step.tool)
+                if h1 is not None:
+                    self._updater.update(h1, ev_list[0])
+                if h2 is not None:
+                    self._updater.update(h2, ev_list[0])
+        elif obs.status == "success" and not ev_list and not dry_run:
+            # Gerçek koşumda kanıt üretmesi beklenen araç boş döndüyse yumuşak negatif sinyal
+            registry = getattr(self.agent, "registry", None)
+            if registry is not None and registry.output_kind_for(step.tool) == "evidence":
+                if h1 is not None:
+                    self._updater.negative_update(h1, step.tool, absence_strength=0.45)
+
+        self._sync_hypotheses(state)
+
+    def _sync_hypotheses(self, state: InvestigationState) -> None:
+        """HypothesisBelief değerlerini state.hypotheses sözlüklerine yansıtır."""
+        for h in state.hypotheses:
+            belief = self._beliefs.get(h.get("id"))
+            if belief is None:
+                continue
+            post = round(float(belief.posterior), 4)
+            h["prior"] = round(float(belief.prior), 4)
+            h["posterior"] = post
+            h["confidence"] = post
+            if belief.update_count == 0:
+                h["status"] = "UNTESTED"
+            elif post >= 0.75:
+                h["status"] = "CONFIRMED"
+            elif post <= 0.20:
+                h["status"] = "REFUTED"
+            else:
+                h["status"] = "ACTIVE"
+            if self._updater is not None:
+                h["trail"] = self._updater.build_trail_string(belief)
+
     def _learn(self, step, plan, obs) -> None:
         if self.agent is None:
             return
@@ -382,10 +496,79 @@ class InvestigationEngine:
                 entity_tools.setdefault(key, set()).add(o.get("tool", ""))
         corroborated = {k: sorted(v) for k, v in entity_tools.items() if len(v) >= 2}
 
+        target = state.request.get("referent") or ""
+        target_type = plan.target_type if plan else "unknown"
+        succeeded_tools = sorted({o.get("tool", "") for o in observations if o.get("status") == "success"})
+        max_post = max((float(h.get("posterior", h.get("confidence", 0.5))) for h in state.hypotheses), default=0.5)
+
+        # v1.4.1 — Hipotezleri ContextManager'a senkronize et (mükerrer yığma yok)
+        if self.context is not None and hasattr(self.context, "data"):
+            existing_hyps = self.context.data.setdefault("hypotheses", [])
+            for h in state.hypotheses:
+                hid = h.get("id")
+                htgt = str(h.get("target", target)).strip().lower()
+                replaced = False
+                for idx, old in enumerate(existing_hyps):
+                    if (isinstance(old, dict)
+                            and old.get("id") == hid
+                            and str(old.get("target", "")).strip().lower() == htgt):
+                        existing_hyps[idx] = dict(h)
+                        replaced = True
+                        break
+                if not replaced:
+                    existing_hyps.append(dict(h))
+
+        # v1.4.1 — Muninn snapshot + drift (dry_run'da diski kirletme; explicit store verildiyse kaydet)
+        memory_summary: Dict[str, Any] = {"recorded": False, "changes": [], "observation_count": 0}
+        dry_run = getattr(getattr(self.agent, "executor", None), "dry_run", True)
+        should_record_muninn = (self.muninn_store is not None) or (not dry_run)
+        active_store = self.muninn_store
+        if should_record_muninn and target:
+            try:
+                if active_store is None:
+                    from core.muninn.store import MuninnStore
+                    active_store = MuninnStore()
+                attrs = {
+                    "target_type": target_type,
+                    "entities_count": len(entity_tools),
+                    "corroboration_count": len(corroborated),
+                    "sources_succeeded": succeeded_tools,
+                    "confidence": round(max_post, 4),
+                }
+                changes = active_store.record_snapshot(
+                    entity_id=target,
+                    entity_type=target_type,
+                    attributes=attrs,
+                    relations=sorted(entity_tools.keys()),
+                    source_module="investigation_engine",
+                    confidence=round(max_post, 4),
+                )
+                eh = active_store.get_history(target)
+                memory_summary = {
+                    "recorded": True,
+                    "changes": [c.to_dict() for c in changes],
+                    "observation_count": eh.observation_count if eh else 1,
+                }
+            except Exception as e:
+                memory_summary["error"] = str(e)
+
+        # v1.4.1 — Huginn reasoning trace
+        reasoning_trace: Dict[str, Any] = {}
+        if target:
+            try:
+                from core.huginn.explainer import HuginnExplainer
+                explainer = HuginnExplainer(
+                    context_manager=self.context,
+                    muninn_store=active_store,
+                )
+                reasoning_trace = explainer.build_trace_for_target(target).to_dict()
+            except Exception as e:
+                reasoning_trace = {"error": str(e)}
+
         return {
             "intent": state.request.get("intent"),
-            "target": state.request.get("referent"),
-            "target_type": plan.target_type if plan else "unknown",
+            "target": target,
+            "target_type": target_type,
             "plan": [s.tool for s in plan.steps] if plan else [],
             "executed": [s.tool for s in state.steps if getattr(s, "applied", False)],
             "observations": observations,
@@ -395,6 +578,7 @@ class InvestigationEngine:
                 "corroborated": corroborated,
                 "corroboration_count": len(corroborated),
             },
+            "perception": dict(self._perception_stats),
             "summary": {
                 "total_steps": len(observations),
                 "success": len([o for o in observations if o.get("status") == "success"]),
@@ -407,6 +591,8 @@ class InvestigationEngine:
             "resolution": state.resolution.to_dict(),
             "hypotheses": state.hypotheses,
             "gaps": list(state.gaps),
+            "memory_summary": memory_summary,
+            "reasoning_trace": reasoning_trace,
         }
 
     def _collect_observations(self, state: InvestigationState) -> List[Dict]:
@@ -438,4 +624,3 @@ class InvestigationEngine:
         # salt iz deposu (rapor için)
         if self.agent is not None:
             self.agent._observations.append(obs)
-        return "person"

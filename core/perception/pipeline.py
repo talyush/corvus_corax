@@ -25,9 +25,10 @@ class PerceptionPipeline:
     """Algı boru hattı — kayıtlı adaptörler üzerinden algı yürütür, yalnızca
     eligibility gate'i geçen veriyi ContextManager'a yazar."""
 
-    def __init__(self, context=None, logger=None, register_defaults: bool = True):
+    def __init__(self, context=None, logger=None, config=None, register_defaults: bool = True):
         self.context = context
         self.logger = logger
+        self.config = config or {}
         self.adapters: Dict[str, SourceAdapter] = {}
         self.gaps: List[str] = []
         if register_defaults:
@@ -64,24 +65,24 @@ class PerceptionPipeline:
             from core.perception.adapters.academic import AcademicAdapter
             from core.perception.adapters.phone import PhoneAdapter
             from core.perception.adapters.wallet import WalletAdapter
-            self.register(WhoisAdapter(config={}, logger=self.logger, context=self.context))
-            self.register(SocialAdapter(config={}, logger=self.logger, context=self.context))
-            self.register(DnsAdapter(config={}, logger=self.logger, context=self.context))
-            self.register(GeoipAdapter(config={}, logger=self.logger, context=self.context))
-            self.register(AsnAdapter(config={}, logger=self.logger, context=self.context))
-            self.register(CertAdapter(config={}, logger=self.logger, context=self.context))
-            self.register(SubdomainAdapter(config={}, logger=self.logger, context=self.context))
-            self.register(TechAdapter(config={}, logger=self.logger, context=self.context))
-            self.register(MetadataAdapter(config={}, logger=self.logger, context=self.context))
-            self.register(HeadersAdapter(config={}, logger=self.logger, context=self.context))
-            self.register(WaybackAdapter(config={}, logger=self.logger, context=self.context))
-            self.register(GithubAdapter(config={}, logger=self.logger, context=self.context))
-            self.register(BreachAdapter(config={}, logger=self.logger, context=self.context))
-            self.register(EmailAdapter(config={}, logger=self.logger, context=self.context))
-            self.register(OrgAdapter(config={}, logger=self.logger, context=self.context))
-            self.register(AcademicAdapter(config={}, logger=self.logger, context=self.context))
-            self.register(PhoneAdapter(config={}, logger=self.logger, context=self.context))
-            self.register(WalletAdapter(config={}, logger=self.logger, context=self.context))
+            self.register(WhoisAdapter(config=self.config, logger=self.logger, context=None))
+            self.register(SocialAdapter(config=self.config, logger=self.logger, context=None))
+            self.register(DnsAdapter(config=self.config, logger=self.logger, context=None))
+            self.register(GeoipAdapter(config=self.config, logger=self.logger, context=None))
+            self.register(AsnAdapter(config=self.config, logger=self.logger, context=None))
+            self.register(CertAdapter(config=self.config, logger=self.logger, context=None))
+            self.register(SubdomainAdapter(config=self.config, logger=self.logger, context=None))
+            self.register(TechAdapter(config=self.config, logger=self.logger, context=None))
+            self.register(MetadataAdapter(config=self.config, logger=self.logger, context=None))
+            self.register(HeadersAdapter(config=self.config, logger=self.logger, context=None))
+            self.register(WaybackAdapter(config=self.config, logger=self.logger, context=None))
+            self.register(GithubAdapter(config=self.config, logger=self.logger, context=None))
+            self.register(BreachAdapter(config=self.config, logger=self.logger, context=None))
+            self.register(EmailAdapter(config=self.config, logger=self.logger, context=None))
+            self.register(OrgAdapter(config=self.config, logger=self.logger, context=None))
+            self.register(AcademicAdapter(config=self.config, logger=self.logger, context=None))
+            self.register(PhoneAdapter(config=self.config, logger=self.logger, context=None))
+            self.register(WalletAdapter(config=self.config, logger=self.logger, context=None))
         except Exception as e:  # pragma: no cover — bağımlılık yoksa sessiz
             if self.logger:
                 self.logger.warning(f"Perception builtin adapters not available: {e}")
@@ -311,4 +312,3 @@ class PerceptionPipeline:
             provenance=stamp_provenance(pseudo, target, None),
             error=reason,
         )
-        return result

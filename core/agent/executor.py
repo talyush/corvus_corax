@@ -67,11 +67,42 @@ class ToolResult:
 class ToolExecutor:
     """ModÃ¼l Ã§alÄ±ÅŸtÄ±rma + gÃ¶zlem dilimleme."""
 
-    def __init__(self, config=None, logger=None, context=None, dry_run: bool = False):
+    def __init__(self, config=None, logger=None, context=None, dry_run: bool = False,
+                 perception_pipeline=None, use_perception: bool = True):
         self.config = config or {}
         self.logger = logger
         self.context = context
         self.dry_run = dry_run   # True: gerÃ§ek modÃ¼lÃ¼ Ã§aÄŸÄ±rmaz, sahte gÃ¶zlem Ã¼retir (test)
+        self.use_perception = use_perception
+        self.perception_pipeline = perception_pipeline
+
+    def _get_perception_pipeline(self):
+        """Lazy PerceptionPipeline instance for real module runs."""
+        if self.perception_pipeline is None and self.use_perception:
+            try:
+                from core.perception.pipeline import PerceptionPipeline
+                self.perception_pipeline = PerceptionPipeline(
+                    context=self.context,
+                    logger=self.logger,
+                    config=self.config,
+                )
+            except Exception:
+                self.perception_pipeline = False
+        return self.perception_pipeline if self.perception_pipeline else None
+
+    def _should_use_perception(self, tool_name: str, module_registry: Dict) -> bool:
+        if self.dry_run or not self.use_perception:
+            return False
+        if tool_name not in module_registry:
+            return False
+        module_cls = module_registry[tool_name]
+        # Birim test stub'ları (FakeSocial vb.) doğrudan run() yolundan geçsin;
+        # gerçek modules.* sınıfları PerceptionPipeline + Eligibility Gate'ten geçer.
+        mod_origin = getattr(module_cls, "__module__", "") or ""
+        if not mod_origin.startswith("modules."):
+            return False
+        pipeline = self._get_perception_pipeline()
+        return bool(pipeline and tool_name in pipeline.adapters)
 
     # ------------------------------------------------------------------
     # CANONIC SÃ–ZLEÅME â€” v1.4
@@ -83,6 +114,9 @@ class ToolExecutor:
         ToolResult.observation Ã¼zerinden eriÅŸilir; observation_ref baÄŸlantÄ±yÄ±
         saÄŸlar. evidence, mevcut Evidence modeliyle Ã¼retilir.
         """
+        if self._should_use_perception(tool_name, module_registry):
+            return self._execute_via_perception(tool_name, target)
+
         obs = self.run(tool_name, target, module_registry)
         return ToolResult(
             ok=obs.status == "success",
@@ -90,6 +124,118 @@ class ToolExecutor:
             data=obs.data,
             evidence=self._evidence_from_observation(obs),
             error=(obs.notes[-1] if obs.notes else None) if obs.status != "success" else None,
+            observation_ref=obs.obs_id,
+            observation=obs,
+        )
+
+    def _execute_via_perception(self, tool_name: str, target: str) -> ToolResult:
+        """Run tool through PerceptionPipeline + Eligibility Gate -> canonical ToolResult."""
+        pipeline = self._get_perception_pipeline()
+        obs = Observation(tool=tool_name, target=target)
+        try:
+            p_res = pipeline.perceive(tool_name, target)
+        except Exception as e:
+            obs.status = "error"
+            obs.summary = f"{tool_name} perception istisna: {e}"
+            obs.notes.append(str(e))
+            return ToolResult(
+                ok=False,
+                tool=tool_name,
+                data={},
+                evidence=[],
+                error=str(e),
+                observation_ref=obs.obs_id,
+                observation=obs,
+            )
+
+        if not p_res.ok:
+            obs.status = "error"
+            err = p_res.error or "perception failed"
+            obs.summary = f"{tool_name} hatayla döndü: {err}"
+            obs.notes.append(err)
+            return ToolResult(
+                ok=False,
+                tool=tool_name,
+                data={},
+                evidence=[],
+                error=err,
+                observation_ref=obs.obs_id,
+                observation=obs,
+            )
+
+        # Modülün kendi iç hata durumu varsa koru (adapter fetch başarılı olsa bile)
+        raw_status = p_res.raw.get("status") if isinstance(p_res.raw, dict) else None
+        if raw_status and raw_status != "success":
+            err = p_res.raw.get("error", f"status={raw_status}")
+            obs.status = "error"
+            obs.summary = f"{tool_name} hatayla döndü: {err}"
+            obs.notes.append(str(err))
+            return ToolResult(
+                ok=False,
+                tool=tool_name,
+                data=p_res.raw.get("data", {}) or {},
+                evidence=[],
+                error=str(err),
+                observation_ref=obs.obs_id,
+                observation=obs,
+            )
+
+        obs.status = "success"
+        norm = p_res.normalized or {}
+        raw_data = norm.get("data", {}) or {}
+        written_list = list(p_res.written or [])
+        rejected_list = list(p_res.rejected or [])
+
+        # Yeni varlıklar — Eligibility Gate'in reddettiği geçersiz varlıklar pivot'a girmesin
+        rejected_ent_vals = {
+            str(r.get("value", "")) for r in rejected_list if r.get("type") == "entity"
+        }
+        rejected_rel_vals = {
+            str(r.get("value", "")) for r in rejected_list if r.get("type") == "relation"
+        }
+        for ent in norm.get("entities", []) or []:
+            etype = ent.get("type")
+            eval_ = ent.get("value")
+            if etype and eval_ and str(eval_) not in rejected_ent_vals:
+                key = f"{etype}:{eval_}"
+                if key not in obs.new_entities:
+                    obs.new_entities.append(key)
+        for rel in norm.get("relations", []) or []:
+            rel_key = f"{rel.get('src', {}).get('value')}->{rel.get('dst', {}).get('value')}"
+            if rel_key in rejected_rel_vals:
+                continue
+            for side in ("src", "dst"):
+                ent = rel.get(side, {}) or {}
+                if ent.get("type") and ent.get("value"):
+                    key = f"{ent['type']}:{ent['value']}"
+                    if key not in obs.new_entities:
+                        obs.new_entities.append(key)
+
+        for n in (norm.get("notes", []) or [])[:5]:
+            obs.notes.append(str(n.get("text", str(n)))[:120] if isinstance(n, dict) else str(n)[:120])
+        if rejected_list:
+            obs.notes.append(f"Eligibility Gate: {len(rejected_list)} kayıt reddedildi")
+
+        obs.data = {
+            **raw_data,
+            "perception": {
+                "source": tool_name,
+                "raw_hash": (p_res.provenance or {}).get("raw_hash"),
+                "written": len(written_list),
+                "rejected": len(rejected_list),
+                "rejected_items": rejected_list[:10],
+            },
+        }
+        obs.summary = (
+            f"{tool_name} [perception]: {len(obs.new_entities)} varlık, "
+            f"{len(written_list)} yazıldı, {len(rejected_list)} reddedildi"
+        )
+        return ToolResult(
+            ok=True,
+            tool=tool_name,
+            data=obs.data,
+            evidence=list(p_res.evidence or []),
+            error=None,
             observation_ref=obs.obs_id,
             observation=obs,
         )
@@ -178,4 +324,3 @@ class ToolExecutor:
                 raw_observation_id=obs.obs_id,
             ))
         return evidence
-    observation: Optional[Observation] = None

@@ -47,12 +47,23 @@ class Agent:
                  ask_callback: Optional[Callable[[str], bool]] = None,
                  dry_run: bool = False,
                  learning: bool = True,
-                 storage_dir: Optional[str] = None):
+                 storage_dir: Optional[str] = None,
+                 perception_pipeline=None,
+                 use_perception: bool = True,
+                 muninn_store=None):
         self.modules = module_registry or {}
         self.registry = ToolRegistry(self.modules)
         self.policy = SafetyPolicy(approval_mode=approval_mode, ask_callback=ask_callback)
         self.planner = Planner()
-        self.executor = ToolExecutor(config=config, logger=logger, context=context, dry_run=dry_run)
+        self.executor = ToolExecutor(
+            config=config,
+            logger=logger,
+            context=context,
+            dry_run=dry_run,
+            perception_pipeline=perception_pipeline,
+            use_perception=use_perception,
+        )
+        self.muninn_store = muninn_store
 
         # KalÄ±cÄ± depolarÄ±n dizini: varsayÄ±lan vault/ (storage_dir verilirse oraya)
         from core import vault_path
@@ -120,10 +131,12 @@ class Agent:
         Döngü/state (queue, seen, budget, reflect, stop) engine'dedir.
         """
         from core.investigation.engine import InvestigationEngine
+        self._observations = []
         engine = InvestigationEngine(
             agent=self,
             context=self.executor.context if hasattr(self.executor, "context") else None,
-            logger=None,
+            logger=getattr(self.executor, "logger", None),
+            muninn_store=self.muninn_store,
         )
         return engine.investigate(query, nlu)
 
@@ -184,4 +197,3 @@ class Agent:
             tool_result.observation = obs
             tool_result.observation_ref = obs.obs_id
         return tool_result
-        return "investigate", target

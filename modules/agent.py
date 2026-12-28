@@ -95,5 +95,10 @@ class AgentModule(BaseModule):
                 "pivot_leads": report["pivot_leads"],
                 "pivot_path": report.get("pivot_path", []),
                 "evidence": report.get("evidence", {}),
+                "perception": report.get("perception", {}),
+                "hypotheses": report.get("hypotheses", []),
+                "gaps": report.get("gaps", []),
+                "memory_summary": report.get("memory_summary", {}),
+                "reasoning_trace": report.get("reasoning_trace", {}),
             },
         )

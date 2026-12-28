@@ -15,10 +15,28 @@ from .provenance import ProvenanceTracker
 class HuginnExplainer:
     """Huginn Analitik Muhakeme ve İzah Motoru."""
 
-    def __init__(self, context_manager=None, inference_orchestrator=None):
+    def __init__(self, context_manager=None, inference_orchestrator=None, muninn_store=None):
         self.context = context_manager
         self.orchestrator = inference_orchestrator
+        self.muninn_store = muninn_store
         self.provenance = ProvenanceTracker()
+
+    @staticmethod
+    def _extract_relation(rel: Dict[str, Any]):
+        """Hem legacy {source,target,type} hem ContextManager {src,dst,relation} şemasını okur."""
+        if "src" in rel and isinstance(rel.get("src"), dict):
+            src_val = str(rel["src"].get("value", ""))
+            dst_val = str((rel.get("dst") or {}).get("value", "")) if isinstance(rel.get("dst"), dict) else str(rel.get("dst", ""))
+            rel_type = str(rel.get("relation") or rel.get("type") or "related_to")
+            mod = str(rel.get("evidence") or rel.get("source_module") or "perception")
+            conf = float(rel.get("confidence", 0.8))
+            return src_val, dst_val, rel_type, mod, conf
+        src_val = str(rel.get("source", ""))
+        dst_val = str(rel.get("target", ""))
+        rel_type = str(rel.get("type") or rel.get("relation") or "related_to")
+        mod = str(rel.get("source_module") or rel.get("evidence") or "recon")
+        conf = float(rel.get("confidence", 0.8))
+        return src_val, dst_val, rel_type, mod, conf
 
     def build_trace_for_target(self, target: str) -> ReasoningTraceModel:
         """Hedef için mevcut graf, kanıt ve Bayesian hipotez durumundan ReasoningTraceModel inşa eder."""
@@ -33,20 +51,23 @@ class HuginnExplainer:
             relations = self.context.data.get("relations", [])
             hypotheses = self.context.data.get("hypotheses", [])
 
-        # Hedefe ait ilişkileri filtrele
-        target_relations = [r for r in relations if isinstance(r, dict) and (r.get("source") == target or r.get("target") == target)]
+        # Hedefe ait ilişkileri filtrele (case-insensitive, çift şema uyumlu)
+        target_lower = target.strip().lower()
+        target_relations = []
+        for r in relations:
+            if not isinstance(r, dict):
+                continue
+            s, t, rel_type, mod, conf = self._extract_relation(r)
+            if s.strip().lower() == target_lower or t.strip().lower() == target_lower:
+                target_relations.append((s, t, rel_type, mod, conf))
 
         if target_relations:
-            for r in target_relations:
-                s = r.get("source", "")
-                t = r.get("target", "")
-                rel_type = r.get("type", "related_to")
-                mod = r.get("source_module", "recon")
+            for s, t, rel_type, mod, conf in target_relations:
                 trace.add_observation(
                     title=f"Relation Observed: {s} -> {t}",
                     description=f"Direct link '{rel_type}' discovered between {s} and {t}.",
                     source_module=mod,
-                    confidence=0.8
+                    confidence=conf
                 )
         else:
             trace.add_observation(
@@ -59,8 +80,11 @@ class HuginnExplainer:
         # v1.3-3: İNSAN SİNYALLERİ — Muninn'de arşivlenmiş human profil varsa
         # stylometry/psychology/timing gözlemlerini Observation adımına ekle.
         try:
-            from core.muninn.store import MuninnStore
-            store = MuninnStore()
+            if self.muninn_store is not None:
+                store = self.muninn_store
+            else:
+                from core.muninn.store import MuninnStore
+                store = MuninnStore()
             eh = store.get_history(target)
             if eh is not None and eh.current_attributes:
                 attrs = eh.current_attributes
@@ -97,7 +121,7 @@ class HuginnExplainer:
 
         # 2. Yorumlama (Interpretation)
         if target_relations:
-            rel_types = set(r.get("type", "related") for r in target_relations)
+            rel_types = set(r[2] for r in target_relations)
             trace.add_interpretation(
                 title=f"Structural Topology Analysis",
                 description=f"Identified {len(target_relations)} interconnected nodes ({', '.join(rel_types)}). Indicative of shared infrastructure and operational footprint.",
@@ -111,14 +135,26 @@ class HuginnExplainer:
             )
 
         # 3. Hipotezler (Hypotheses)
-        target_hypotheses = [h for h in hypotheses if isinstance(h, dict) and target in h.get("claim", "")]
+        target_hypotheses = [
+            h for h in hypotheses
+            if isinstance(h, dict) and (
+                target_lower in str(h.get("claim") or h.get("statement") or "").lower()
+                or str(h.get("target", "")).strip().lower() == target_lower
+            )
+        ]
         if target_hypotheses:
             for h in target_hypotheses:
+                claim_text = h.get("claim") or h.get("statement") or "Unknown Claim"
+                post_val = float(h.get("posterior", h.get("confidence", 0.5)))
+                trail = h.get("trail", "")
+                desc = f"Status: {h.get('status', 'ACTIVE')} | Posterior: {post_val:.2f}"
+                if trail:
+                    desc += f" | {trail}"
                 trace.add_hypothesis(
-                    title=f"Hypothesis: {h.get('claim', 'Unknown Claim')}",
-                    description=f"Status: {h.get('status', 'ACTIVE')} | Posterior: {h.get('posterior', 0.5):.2f}",
-                    prior=h.get("prior", 0.4),
-                    posterior=h.get("posterior", 0.5),
+                    title=f"Hypothesis: {claim_text}",
+                    description=desc,
+                    prior=float(h.get("prior", 0.4)),
+                    posterior=post_val,
                     status=h.get("status", "ACTIVE")
                 )
         else:
@@ -131,8 +167,11 @@ class HuginnExplainer:
                 status="CONFIRMED" if len(target_relations) >= 2 else "ACTIVE"
             )
 
-        # 4. Karar (Decision)
-        conf = 0.85 if len(target_relations) >= 2 else 0.55
+        # 4. Karar (Decision) — gerçek Bayesian posterior varsa ondan türet
+        if target_hypotheses:
+            conf = round(max(float(h.get("posterior", h.get("confidence", 0.5))) for h in target_hypotheses), 2)
+        else:
+            conf = 0.85 if len(target_relations) >= 2 else 0.55
         action = f"Run 'nexus infer {target}' to deepen probabilistic models" if conf < 0.8 else f"Corroborate external DNS/WHOIS records"
         trace.add_decision(
             title=f"Corvus Intelligence Conclusion",
