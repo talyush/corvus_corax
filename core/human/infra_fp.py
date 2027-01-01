@@ -16,25 +16,28 @@ class InfraFingerprintEngine:
 
     def profile_infrastructure_habits(self, domains: List[Dict[str, Any]], ips: List[Dict[str, Any]], emails: List[str]) -> Dict[str, Any]:
         # 1. E-posta sağlayıcı tercihi
-        privacy_email_count = 0
-        commercial_email_count = 0
-        custom_domain_email_count = 0
-
-        for em in emails:
-            domain = em.split("@")[-1].lower() if "@" in em else em.lower()
-            if domain in self.PRIVACY_EMAIL_PROVIDERS:
-                privacy_email_count += 1
-            elif domain in self.COMMERCIAL_EMAIL_PROVIDERS:
-                commercial_email_count += 1
-            else:
-                custom_domain_email_count += 1
-
-        if privacy_email_count > commercial_email_count:
-            email_archetype = "Gizlilik ve Güvenlik Odaklı (Privacy-Centric)"
-        elif custom_domain_email_count > 0:
-            email_archetype = "Özel / Kendi Altyapısını Yöneten (Self-Hosted/Custom)"
+        if not emails:
+            email_archetype = "Yetersiz Veri / Gözlemlenmedi"
         else:
-            email_archetype = "Standart Ticari / Kurumsal Sağlayıcılar"
+            privacy_email_count = 0
+            commercial_email_count = 0
+            custom_domain_email_count = 0
+
+            for em in emails:
+                domain = em.split("@")[-1].lower() if "@" in em else em.lower()
+                if domain in self.PRIVACY_EMAIL_PROVIDERS:
+                    privacy_email_count += 1
+                elif domain in self.COMMERCIAL_EMAIL_PROVIDERS:
+                    commercial_email_count += 1
+                else:
+                    custom_domain_email_count += 1
+
+            if privacy_email_count > commercial_email_count:
+                email_archetype = "Gizlilik ve Güvenlik Odaklı (Privacy-Centric)"
+            elif custom_domain_email_count > 0:
+                email_archetype = "Özel / Kendi Altyapısını Yöneten (Self-Hosted/Custom)"
+            else:
+                email_archetype = "Standart Ticari / Kurumsal Sağlayıcılar"
 
         # 2. Hosting & ASN Tercihleri
         asns = [ip.get("asn", ip.get("org", "")) for ip in ips if isinstance(ip, dict)]
@@ -52,9 +55,14 @@ class InfraFingerprintEngine:
                     hardened_indicators.append("Cloudflare Proxy / WAF Koruması")
 
         hardening_score = len(hardened_indicators)
-        hardening_level = "Yüksek (Güvenlik Odaklı)" if hardening_score >= 2 else ("Orta" if hardening_score == 1 else "Temel / Standart")
+        if not domains and not ips:
+            hardening_level = "Yetersiz Veri"
+        else:
+            hardening_level = "Yüksek (Güvenlik Odaklı)" if hardening_score >= 2 else ("Orta" if hardening_score == 1 else "Temel / Standart")
 
+        has_signal = bool(emails or domains or ips)
         return {
+            "has_signal": has_signal,
             "email_provider_archetype": email_archetype,
             "distinct_asns_used": unique_asns,
             "security_hardening_level": hardening_level,

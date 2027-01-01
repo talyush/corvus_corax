@@ -117,8 +117,16 @@ class GithubAdapter(ModuleSourceAdapter):
                 "confidence": 0.6,
             })
 
-        # Secret bulguları -> warning not
+        # Secret bulguları -> DOC_EXAMPLE (salience=0.20) vs gerçek uyarı
         for finding in secrets:
+            if finding.get("classification") == "DOC_EXAMPLE":
+                notes.append({
+                    "text": f"[DOC_EXAMPLE] GitHub repo {finding.get('repo')} README example: "
+                            f"{finding.get('value')}",
+                    "severity": "info",
+                    "confidence": 0.20,
+                })
+                continue
             notes.append({
                 "text": f"GitHub repo {finding.get('repo')} exposes "
                         f"{finding.get('type')}: {finding.get('value')}",

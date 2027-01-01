@@ -41,21 +41,37 @@ class GithubIntelModule(BaseModule):
         data = self._fetch_json(f"https://api.github.com/users/{username}/repos?per_page=30", timeout)
         return data if isinstance(data, list) else []
 
-    def _fetch_commits(self, username, timeout=10):
-        """Kullanıcının son commit'lerini çeker (email korelasyonu için)."""
+    def _fetch_public_events_signals(self, username, timeout=10):
+        """Tek events/public isteğinden email, timestamp ve commit mesajlarını çıkarır."""
         data = self._fetch_json(f"https://api.github.com/users/{username}/events/public?per_page=30", timeout)
         if not isinstance(data, list):
-            return []
+            return [], [], []
         emails = set()
+        timestamps = []
+        messages = []
         for event in data:
-            payload = event.get("payload", {})
-            commits = payload.get("commits", [])
-            for commit in commits:
-                author = commit.get("author", {})
+            if not isinstance(event, dict):
+                continue
+            ts = event.get("created_at")
+            if ts:
+                timestamps.append(str(ts))
+            payload = event.get("payload", {}) or {}
+            for commit in (payload.get("commits") or []):
+                if not isinstance(commit, dict):
+                    continue
+                author = commit.get("author", {}) or {}
                 email = author.get("email")
                 if email:
                     emails.add(email)
-        return list(emails)
+                msg = (commit.get("message") or "").strip()
+                if msg:
+                    messages.append(msg.splitlines()[0][:200])
+        return list(emails), timestamps, messages
+
+    def _fetch_commits(self, username, timeout=10):
+        """Geriye uyumlu wrapper — yalnızca email listesi döner."""
+        emails, _, _ = self._fetch_public_events_signals(username, timeout)
+        return emails
 
     def _scan_repo_for_secrets(self, repo_name, timeout=10):
         """
@@ -73,11 +89,35 @@ class GithubIntelModule(BaseModule):
         except Exception:
             return []
 
+        placeholder_domains = {
+            "example.com", "example.org", "example.net", "test.com",
+            "domain.com", "localhost", "your-domain.com", "foo.com", "bar.com",
+        }
+        code_block_spans = [
+            (m.start(), m.end()) for m in re.finditer(r"```.*?```", content, re.DOTALL)
+        ]
+
         findings = []
-        # Email tespiti
-        emails = re.findall(r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}", content)
-        for email in emails[:5]:
-            findings.append({"type": "email", "value": email})
+        seen_emails = set()
+        for m in re.finditer(r"[a-zA-Z0-9._%+-]+@([a-zA-Z0-9.-]+\.[a-zA-Z]{2,})", content):
+            email = m.group(0)
+            if email.lower() in seen_emails:
+                continue
+            seen_emails.add(email.lower())
+            domain = m.group(1).lower()
+            pos = m.start()
+            in_code_block = any(s <= pos < e for s, e in code_block_spans)
+            is_placeholder = domain in placeholder_domains
+            finding = {"type": "email", "value": email}
+            if in_code_block or is_placeholder:
+                finding["classification"] = "DOC_EXAMPLE"
+                finding["confidence"] = 0.20
+                finding["reason"] = "placeholder_domain" if is_placeholder else "readme_code_block"
+            else:
+                finding["confidence"] = 0.70
+            findings.append(finding)
+            if len(findings) >= 5:
+                break
         # API anahtarı tespiti (basit pattern)
         api_keys = re.findall(r"(?:api[_-]?key|secret|token)\s*[=:]\s*['\"]?([a-zA-Z0-9_\-]{16,})", content, re.IGNORECASE)
         for key in api_keys[:5]:
@@ -143,9 +183,9 @@ class GithubIntelModule(BaseModule):
                 "url": repo.get("html_url"),
             })
 
-        # 3. Email korelasyonu (commit'lerden)
-        self.status_step("Correlating emails from public commits")
-        commit_emails = self._fetch_commits(username)
+        # 3. Email korelasyonu + aktivite sinyalleri (tek HTTP isteği)
+        self.status_step("Correlating emails and activity signals from public commits")
+        commit_emails, activity_timestamps, commit_messages = self._fetch_public_events_signals(username)
 
         # 4. Repo secret taraması (ilk 3 repo)
         self.status_step("Scanning top repos for exposed emails/secrets")
@@ -195,10 +235,17 @@ class GithubIntelModule(BaseModule):
 
         # Secret bulguları
         for finding in secret_findings:
-            self.add_note(
-                f"GitHub repo {finding.get('repo')} exposes {finding['type']}: {finding['value']}",
-                severity="warning" if finding["type"] == "possible_secret" else "info",
-            )
+            if finding.get("classification") == "DOC_EXAMPLE":
+                self.add_note(
+                    f"[DOC_EXAMPLE] GitHub repo {finding.get('repo')} README example: {finding['value']}",
+                    severity="info",
+                    confidence=0.20,
+                )
+            else:
+                self.add_note(
+                    f"GitHub repo {finding.get('repo')} exposes {finding['type']}: {finding['value']}",
+                    severity="warning" if finding["type"] == "possible_secret" else "info",
+                )
 
         self.add_note(
             f"GitHub profile {username}: {len(repo_info)} repos, {len(commit_emails)} emails correlated",
@@ -210,6 +257,8 @@ class GithubIntelModule(BaseModule):
             "user_info": user_info,
             "repos": repo_info,
             "commit_emails": commit_emails,
+            "activity_timestamps": activity_timestamps,
+            "commit_messages": commit_messages,
             "secret_findings": secret_findings,
             "person_candidate": person,
         }

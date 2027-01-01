@@ -1,6 +1,29 @@
 import time
 import sys
+import threading
+from contextlib import contextmanager
 from colorama import Fore, Style, init
+
+_UI_STATE = threading.local()
+
+
+def is_quiet_ui() -> bool:
+    """True while quiet_investigation_ui() suppresses nested goal banners."""
+    return bool(getattr(_UI_STATE, "quiet", False))
+
+
+@contextmanager
+def quiet_investigation_ui(enabled: bool = True):
+    """Suppress InvestigationSession terminal banners inside autonomous runs.
+
+    Exceptions and return values from step `work` callables are preserved.
+    """
+    prev = getattr(_UI_STATE, "quiet", False)
+    _UI_STATE.quiet = bool(enabled)
+    try:
+        yield
+    finally:
+        _UI_STATE.quiet = prev
 
 
 class _PhaseContext:
@@ -37,6 +60,8 @@ class InvestigationSession:
         if self._started:
             return self
         self._started = True
+        if is_quiet_ui():
+            return self
         print()
         bar = "=" * 62
         print(f"  {Fore.CYAN}{Style.BRIGHT}{bar}{Style.RESET_ALL}")
@@ -61,10 +86,12 @@ class InvestigationSession:
 
     def run_step(self, message, work=None, analyst=None):
         """Show RUNNING, execute work, mark OK (or FAIL)."""
-        label = message[:52]
-        dots = "." * max(1, 32 - len(label))
-        running = f"    {Fore.BLUE}[~]{Style.RESET_ALL} {message} {Fore.BLACK}{Style.DIM}{dots}{Style.RESET_ALL}"
-        print(running, end="", flush=True)
+        quiet = is_quiet_ui()
+        if not quiet:
+            label = message[:52]
+            dots = "." * max(1, 32 - len(label))
+            running = f"    {Fore.BLUE}[~]{Style.RESET_ALL} {message} {Fore.BLACK}{Style.DIM}{dots}{Style.RESET_ALL}"
+            print(running, end="", flush=True)
 
         result = None
         error = None
@@ -75,23 +102,28 @@ class InvestigationSession:
             error = exc
 
         if error:
-            print(f" [{Fore.RED}{Style.BRIGHT}FAIL{Style.RESET_ALL}]")
+            if not quiet:
+                print(f" [{Fore.RED}{Style.BRIGHT}FAIL{Style.RESET_ALL}]")
             raise error
 
-        print(f" [{Fore.GREEN}{Style.BRIGHT}OK{Style.RESET_ALL}]")
-
-        if analyst:
-            if isinstance(analyst, (list, tuple)):
-                for line in analyst:
-                    self.analyst(line)
-            else:
-                self.analyst(analyst)
+        if not quiet:
+            print(f" [{Fore.GREEN}{Style.BRIGHT}OK{Style.RESET_ALL}]")
+            if analyst:
+                if isinstance(analyst, (list, tuple)):
+                    for line in analyst:
+                        self.analyst(line)
+                else:
+                    self.analyst(analyst)
         return result
 
     def analyst(self, message, prefix="Analyst"):
+        if is_quiet_ui():
+            return
         print(f"    {Fore.YELLOW}[{prefix}]{Style.RESET_ALL} {message}")
 
     def finish(self, summary=None):
+        if is_quiet_ui():
+            return
         if summary:
             print(f"  {Fore.GREEN}{Style.BRIGHT}[+] {summary}{Style.RESET_ALL}")
         else:
@@ -102,10 +134,14 @@ class InvestigationSession:
         sys.stdout.flush()
 
     def _open_phase(self, index, label):
+        if is_quiet_ui():
+            return
         total = len(self.phases)
         print(f"  {Fore.MAGENTA}{Style.BRIGHT}>> Phase {index + 1}/{total} -- {label}{Style.RESET_ALL}")
 
     def _close_phase(self, success=True):
+        if is_quiet_ui():
+            return
         if not success:
             print(f"    {Fore.RED}[!] Phase aborted{Style.RESET_ALL}")
         print()

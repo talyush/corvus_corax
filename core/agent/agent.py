@@ -124,7 +124,7 @@ class Agent:
     # ------------------------------------------------------------------
     # v1.4 — GİRİŞ: Investigation Engine'i kurar ve çalıştırır
     # ------------------------------------------------------------------
-    def investigate(self, query: str, nlu=None) -> Dict:
+    def investigate(self, query: str, nlu=None, pulse=None, intent_plan=None) -> Dict:
         """Araştırmayı InvestigationEngine üzerinden başlatır.
 
         v1.4 katmanı: bu metot YALNIZCA engine'i kurar ve raporu döndürür.
@@ -137,6 +137,8 @@ class Agent:
             context=self.executor.context if hasattr(self.executor, "context") else None,
             logger=getattr(self.executor, "logger", None),
             muninn_store=self.muninn_store,
+            pulse=pulse,
+            intent_plan=intent_plan,
         )
         return engine.investigate(query, nlu)
 

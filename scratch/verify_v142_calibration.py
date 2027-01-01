@@ -165,7 +165,7 @@ with tempfile.TemporaryDirectory() as tmpdir:
         muninn_store=muninn,
     )
 
-    report = agent.investigate("talyush")
+    report = agent.investigate("Talha Bagci")
     check("github ACTUALLY executed (pivot bug fixed)", "github" in report["executed"], str(report["executed"]))
     check("no duplicate github execution", report["executed"].count("github") == 1, str(report["executed"]))
     check("org echo-only treated as absent:org (NOT positive update)",
@@ -183,19 +183,21 @@ with tempfile.TemporaryDirectory() as tmpdir:
           "DNS/WHOIS" not in next_act and "Similarity != Identity" in next_act,
           next_act)
 
-    # Verify OutputManager dashboard rendering
+    # Verify OutputManager fallback dashboard rendering (when bluf is omitted)
+    legacy_report = dict(report)
+    legacy_report.pop("bluf", None)
     om = OutputManager()
     om.add_result({
         "module": "agent",
         "target": "talyush",
         "status": "success",
         "timestamp": "2026-12-28T21:55:00+00:00",
-        "data": report,
+        "data": legacy_report,
         "notes": [],
         "relationships": [],
     })
     rendered = om.to_text()
-    check("output_manager renders structured dashboard", "AUTONOMOUS INVESTIGATION SUMMARY" in rendered)
+    check("output_manager renders structured fallback dashboard", "AUTONOMOUS INVESTIGATION SUMMARY" in rendered)
     check("output_manager shows BAYESIAN HYPOTHESES", "BAYESIAN HYPOTHESES" in rendered)
     check("output_manager shows HUGINN CONCLUSION", "HUGINN CONCLUSION" in rendered)
     check("output_manager shows KNOWLEDGE GAPS", "KNOWLEDGE GAPS" in rendered)

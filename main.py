@@ -54,12 +54,43 @@ def exit_animation():
     print()
 
 
+def _extract_pending_pivot(result):
+    if not isinstance(result, dict):
+        return None
+    bluf = (result.get("data") or {}).get("bluf")
+    if isinstance(bluf, dict) and isinstance(bluf.get("proactive_pivot"), dict):
+        return bluf["proactive_pivot"]
+    return None
+
+
 def main():
+    pending_pivot = None
     while True:
         try:
             cmd_input = input("corvus > ").strip()
             if not cmd_input:
                 continue
+
+            # v1.5.1 — Tek tuşla proaktif pivot onayı ([E/h])
+            lower_cmd = cmd_input.lower()
+            if pending_pivot is not None:
+                if lower_cmd in ("e", "evet", "y", "yes"):
+                    pv = pending_pivot
+                    pending_pivot = None
+                    pv_parts = pv.get("command", "").split()
+                    if pv_parts and pv_parts[0].lower() in modules:
+                        print(f"  [*] Executing pivot: {pv['command']}")
+                        result = run_module(pv_parts[0].lower(), pv_parts[1:])
+                        print_output(result)
+                        pending_pivot = _extract_pending_pivot(result)
+                    else:
+                        print(f"  [!] Pivot command not available: {pv.get('command')}")
+                    continue
+                if lower_cmd in ("h", "hayır", "hayir", "n", "no"):
+                    pending_pivot = None
+                    print("  [+] Pivot skipped.")
+                    continue
+                pending_pivot = None
 
             parts = cmd_input.split()
             command = parts[0].lower()
@@ -161,14 +192,25 @@ def main():
                 continue
 
             if command not in modules:
-                # v1.1.1 Cognitive Interface Fallback: Route natural language to chat module
+                # v1.5.1 — Zero-Command 'The Machine' entry:
+                # çıplak hedef / araştırma cümlesi -> Intent-DAG -> BLUF brifingi
+                from core.decision.intent_graph import should_route_to_machine
+                if should_route_to_machine(cmd_input):
+                    result = run_module("agent", [cmd_input, "--auto"])
+                    print_output(result)
+                    pending_pivot = _extract_pending_pivot(result)
+                    continue
+                # Sohbet / felsefe / sistem soruları -> chat motoru
                 result = run_module("chat", parts)
                 print_output(result)
                 continue
 
             result = run_module(command, args)
             print_output(result)
-            advisor.print_suggestions()
+            if command == "agent":
+                pending_pivot = _extract_pending_pivot(result)
+            else:
+                advisor.print_suggestions()
 
         except KeyboardInterrupt:
             exit_animation()

@@ -52,13 +52,11 @@ class AgentModule(BaseModule):
 
         target_text = " ".join(clean)
 
-        inv = self.begin_investigation(
-            f"Autonomous Investigation — {target_text}",
-            ["PLANNING", "INTENT → PLAN", "OBSERVE → ACT → OBSERVE"],
-        )
+        from core.investigation_flow import quiet_investigation_ui
+        from core.ui.cognitive_pulse import CognitivePulse
+        from core.decision.intent_graph import IntentGraphRouter
 
-        with inv.phase(0):
-            self.status_step("Parsing target and building tool plan")
+        intent_plan = IntentGraphRouter().route(target_text)
 
         # Agent'ı kur; approval_mode: auto->AUTO, _->ASK (kullanıcı onayı)
         approval = Approval.AUTO if mode in ("auto", "yes") else Approval.ASK
@@ -79,9 +77,15 @@ class AgentModule(BaseModule):
             agent.registry.sync_with_modules(modules)
             agent.modules = modules
 
-        with inv.phase(1):
-            self.status_step("Running observation→action→observation loop")
-            report = agent.investigate(target_text)
+        # v1.5: Alt modüllerin dev kutularını bastır; tek satır Live Cognitive Ticker göster
+        with quiet_investigation_ui(enabled=(mode != "verbose")):
+            with CognitivePulse(total_steps=5) as pulse:
+                pulse.update(f"Başlatılıyor ({intent_plan.primary_target})...", step=1)
+                report = agent.investigate(
+                    intent_plan.primary_target,
+                    pulse=pulse,
+                    intent_plan=intent_plan,
+                )
 
         return self.success(
             target=target_text,
@@ -100,5 +104,8 @@ class AgentModule(BaseModule):
                 "gaps": report.get("gaps", []),
                 "memory_summary": report.get("memory_summary", {}),
                 "reasoning_trace": report.get("reasoning_trace", {}),
+                "human_profile": report.get("human_profile", {}),
+                "intent_plan": intent_plan.to_dict(),
+                "bluf": report.get("bluf"),
             },
         )

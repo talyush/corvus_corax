@@ -90,10 +90,24 @@ class HumanModule(BaseModule):
             )
 
         if action == "semantic":
-            # v1.3: Topic graph & interest drift — Muninn geçmişinden past_texts alınır
+            # v1.5: Sahte placeholder metin yasak — yalnızca gerçek event/Muninn verisi
             from core.human.semantic import SemanticInterestNetwork
             sem = SemanticInterestNetwork()
-            sample_texts = [target, f"{target} cyber security analysis"]
+            events = self.context.get_entity_events(target) if self.context and hasattr(self.context, "get_entity_events") else []
+            sample_texts = [str(e.get("metadata", {}).get("text", "")) for e in events if isinstance(e, dict) and e.get("metadata", {}).get("text")]
+            if not sample_texts:
+                return self.success(
+                    target=target,
+                    data={
+                        "action": "semantic",
+                        "target": target,
+                        "status": "INSUFFICIENT_SIGNAL",
+                        "reason": "Gerçek metin sinyali yok — önce 'agent <hedef>' çalıştırın veya metin sağlayın.",
+                        "topics": {},
+                        "dominant_topics": [],
+                        "interest_drift": None,
+                    }
+                )
             topics = sem.extract_topics(sample_texts)
 
             drift = None
@@ -154,14 +168,33 @@ class HumanModule(BaseModule):
                 }
             )
 
-        # Default: Full human profile
+        # Default: Full human profile (v1.5: placeholder yok — gerçek sinyal yoksa INSUFFICIENT_SIGNAL)
         events = self.context.get_entity_events(target) if self.context and hasattr(self.context, "get_entity_events") else []
-        timestamps = [e.get("timestamp") for e in events if e.get("timestamp")]
-        sample_texts = [target, f"{target} security analysis and infrastructure reconnaissance"]
+        timestamps = [e.get("timestamp") for e in events if isinstance(e, dict) and e.get("timestamp")]
+        real_texts = [
+            str(e.get("metadata", {}).get("text", "")).strip()
+            for e in events
+            if isinstance(e, dict) and e.get("metadata", {}).get("text")
+        ]
+        if not real_texts and len(timestamps) < 5:
+            return self.success(
+                target=target,
+                data={
+                    "action": "profile",
+                    "target": target,
+                    "status": "INSUFFICIENT_SIGNAL",
+                    "reason": (
+                        f"'{target}' için yeterli gerçek metin/zaman damgası yok "
+                        f"(metin={len(real_texts)}, timestamp={len(timestamps)}). "
+                        f"Önce 'agent {target} --auto' çalıştırarak Signal Bridge verisi toplayın."
+                    ),
+                    "profile": {"status": "INSUFFICIENT_SIGNAL"},
+                }
+            )
 
         full_profile = engine.generate_human_profile(
             target=target,
-            texts=sample_texts,
+            texts=real_texts,
             timestamps=timestamps
         )
         report = engine.format_human_report(full_profile)

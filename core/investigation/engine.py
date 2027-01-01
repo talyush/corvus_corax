@@ -42,15 +42,19 @@ class InvestigationEngine:
         "organization": ["org"],
     }
 
-    def __init__(self, agent=None, context=None, logger=None, muninn_store=None):
+    def __init__(self, agent=None, context=None, logger=None, muninn_store=None,
+                 pulse=None, intent_plan=None):
         self.agent = agent                # AgentExecutor arayüzü (mutabilis yok — yalnızca icra)
         self.context = context
         self.logger = logger
         self.muninn_store = muninn_store
+        self.pulse = pulse
+        self.intent_plan = intent_plan
         self._beliefs: Dict[str, Any] = {}
         self._updater = None
         self._evidence_sources: set = set()
         self._perception_stats: Dict[str, int] = {"written": 0, "rejected": 0}
+        self._signal_bridge = None
         try:
             from core.inference.bayesian import BayesianUpdater
             self._updater = BayesianUpdater()
@@ -78,6 +82,15 @@ class InvestigationEngine:
         self._beliefs = {}
         self._evidence_sources = set()
         self._perception_stats = {"written": 0, "rejected": 0}
+        try:
+            from core.human.signal_bridge import SignalBridge
+            self._signal_bridge = SignalBridge()
+        except Exception:
+            self._signal_bridge = None
+
+        if self.pulse is not None:
+            self.pulse.update(f"Niyet ve hedef çözümleniyor ({referent})...", step=1)
+
         state = self._create_state(intent, referent)
         self.state = state
 
@@ -310,6 +323,16 @@ class InvestigationEngine:
                     state.gaps.append(
                         f"{step.tool}: {r_cnt} kayıt Eligibility Gate tarafından reddedildi"
                     )
+
+            if self.pulse is not None:
+                self.pulse.update(f"Algı & kanıt doğrulaması: {step.tool}({step.target})...", step=2)
+
+            # v1.5 — Signal Bridge: doğrulanmış veriyi gerçek zamanlı Human Engine'e aktar
+            if self._signal_bridge is not None and obs.status == "success":
+                try:
+                    self._signal_bridge.ingest_tool_output(step.tool, state.request.get("referent") or step.target, obs.data)
+                except Exception:
+                    pass
 
             # v1.4.1 — Bayesian hipotez güncellemesi (canlı ToolResult.evidence)
             self._update_beliefs(step, tool_result, obs, state)
@@ -565,16 +588,31 @@ class InvestigationEngine:
             except Exception as e:
                 memory_summary["error"] = str(e)
 
-        # v1.4.2 — Akademik isim çakışması uyarısı (Similarity != Identity)
-        if target_type in ("person", "username") and "academic" in succeeded_tools and len(corroborated) == 0:
-            has_pubs = any(k.startswith("publication:") for k in entity_tools)
-            if has_pubs:
+        # v1.5 — Signal Bridge gerçek insan profili (placeholder yok)
+        if self.pulse is not None:
+            self.pulse.update("Signal Bridge ile gerçek insan sinyalleri işleniyor...", step=3)
+        human_profile: Dict[str, Any] = {"status": "INSUFFICIENT_SIGNAL", "reason": "SignalBridge aktif değil"}
+        if self._signal_bridge is not None and target:
+            try:
+                human_profile = self._signal_bridge.build_profile(target)
+            except Exception as e:
+                human_profile = {"status": "INSUFFICIENT_SIGNAL", "reason": str(e)}
+
+        # v1.5 — Akademik isim çakışması uyarısı: global corroboration yerine DOĞRUDAN
+        # yayın / academic_profile düğümlerinin teyit edilmemiş olmasına bakılır.
+        if target_type in ("person", "username") and "academic" in succeeded_tools:
+            pub_keys = [k for k in entity_tools if k.startswith(("publication:", "academic_profile:"))]
+            pub_corroborated = any(k in corroborated for k in pub_keys)
+            if pub_keys and not pub_corroborated:
                 gap_msg = (
-                    "academic: OpenAlex yayın eşleşmeleri aynı/benzer isim çakışması olabilir — "
+                    "academic: OpenAlex yayın/yazar eşleşmeleri aynı/benzer isim çakışması olabilir — "
                     "bağımsız kaynakla doğrulanmadı (Similarity != Identity)"
                 )
                 if gap_msg not in state.gaps:
                     state.gaps.append(gap_msg)
+
+        if self.pulse is not None:
+            self.pulse.update("Muninn drift & Huginn akıl yürütme izi sentezleniyor...", step=4)
 
         # v1.4.1 — Huginn reasoning trace
         reasoning_trace: Dict[str, Any] = {}
@@ -591,7 +629,7 @@ class InvestigationEngine:
             except Exception as e:
                 reasoning_trace = {"error": str(e)}
 
-        return {
+        report = {
             "intent": state.request.get("intent"),
             "target": target,
             "target_type": target_type,
@@ -619,7 +657,20 @@ class InvestigationEngine:
             "gaps": list(state.gaps),
             "memory_summary": memory_summary,
             "reasoning_trace": reasoning_trace,
+            "human_profile": human_profile,
         }
+
+        # v1.5 — BLUF "The Machine" Briefing
+        if self.pulse is not None:
+            self.pulse.update("BLUF brifingi oluşturuluyor...", step=5)
+        try:
+            from core.decision.bluf import build_bluf_briefing
+            plan_dict = self.intent_plan.to_dict() if hasattr(self.intent_plan, "to_dict") else self.intent_plan
+            report["bluf"] = build_bluf_briefing(report, intent_plan=plan_dict, human_profile=human_profile)
+        except Exception:
+            report["bluf"] = None
+
+        return report
 
     def _collect_observations(self, state: InvestigationState) -> List[Dict]:
         """Kullanıcı raporu için observations listesi.

@@ -84,6 +84,9 @@ class Planner:
                 return "organization"
         if "." in t and " " not in t:
             return "domain"
+        raw = target.strip()
+        if " " not in raw and raw == raw.lower() and re.match(r"^[a-z0-9][a-z0-9_.-]{2,31}$", raw):
+            return "username"
         return "person"
 
     # ------------------------------------------------------------------
